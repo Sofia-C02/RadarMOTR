@@ -1,4 +1,5 @@
 from argparse import Namespace
+import json
 from logging import Logger
 import glob
 import os
@@ -20,7 +21,10 @@ from trackers.kf import KFTracker
 from trackers.hybrid_kf import HybridKFTracker
 
 # Benchmarking
-from research.benchmarking import LatencyMeter, JetsonMonitor
+from hytrack.benchmarking import SequenceLatencyMeter, JetsonMonitor
+from hytrack.tools.latency_to_markdown import (
+    to_markdown as latency_to_markdown,
+)
 
 # Sacred config
 ex = new_experiment('Tracker-Eval',
@@ -114,13 +118,12 @@ def eval(args: Namespace, _log: Logger):
     # Initialize latency benchmarking
     latency_meter = None
     if args.benchmark_latency:
-        latency_meter = LatencyMeter()
+        latency_meter = SequenceLatencyMeter(window_size=args.window_size)
 
     # Initialize jetson benchmarking
     jetson_monitor = None
     if args.benchmark_jetson:
         jetson_monitor = JetsonMonitor(interval=0.1)
-
     _log.info(f'Starting tracking.')
 
     transforms = build_transforms(args.dataset, args.split, args)
@@ -136,9 +139,11 @@ def eval(args: Namespace, _log: Logger):
                                 collate_fn=dataset.collate)
 
             tracker.reset()
+            if latency_meter is not None:
+                latency_meter.set_sequence(dataset.id)
             tracker.track(loader, dataset.id, output_dir, latency_meter)
-            n_frames += len(dataset)
 
+            n_frames += len(dataset)
         return n_frames
 
     if jetson_monitor is not None:
@@ -146,10 +151,14 @@ def eval(args: Namespace, _log: Logger):
     else:
         n_frames = run_tracking()
 
-    # Log latency measurements
+    # Save latency measurements
     if latency_meter is not None:
-        summary = latency_meter.summary()
-        _log.info(f'Latency measurements: {summary}')
+        latency_meter.save_sequence_summary_csv(
+            os.path.join(output_dir, 'latency_sequence_summary.csv')
+        )
+        latency_meter.save_window_summary_json(
+            os.path.join(output_dir, 'latency_window_summary.json')
+        )
 
     # Log jetson measurements
     if jetson_monitor is not None:
@@ -162,6 +171,8 @@ def eval(args: Namespace, _log: Logger):
 
     print()
     to_markdown(output_dir)
+    if latency_meter is not None:
+        latency_to_markdown(output_dir)
     print()
 
 
