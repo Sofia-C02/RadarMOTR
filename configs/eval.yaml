@@ -19,3 +19,5 @@ tracker: null
 benchmark_latency: False
 benchmark_jetson: False
 
+#---Windowing---
+window_size: 1

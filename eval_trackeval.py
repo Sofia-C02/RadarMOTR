@@ -7,12 +7,26 @@ import numpy as np
 
 import TrackEval.trackeval as trackeval
 
-def run_trackeval(tracker_dir: str, args: Namespace):
+
+def _run_trackeval(
+    tracker_output_dir: str,
+    gt_folder: str,
+    pred_folder: str,
+    args: Namespace,
+    skip_split_folder: bool,
+    seqmap_file: str = None,
+    tracker_name: str = None,
+) -> None:
     """Run TrackEval to get HOTA, MOTA and IDF1 metrics.
 
     Args:
-        tracker_dir (str): Path to the directory containing the track predictions.
+        tracker_output_dir (str): Directory where the evaluation log is saved.
+        gt_folder (str): Path to the directory containing the ground truth.
+        pred_folder (str): Parent directory containing the tracker predictions.
         args (Namespace): User arguments
+        skip_split_folder (bool): Whether to skip the benchmark-split directory.
+        seqmap_file (str): Path to the sequence map file.
+        tracker_name (str): Name of the tracker directory to evaluate.
     """
 
     # np.float, ... are deprecated but still used in TrackEval
@@ -29,13 +43,18 @@ def run_trackeval(tracker_dir: str, args: Namespace):
 
     dataset_config = trackeval.datasets.MotChallenge2DBox.get_default_dataset_config()
     dataset_config['BENCHMARK'] = args.dataset
-    dataset_config['GT_FOLDER'] = args.data_path
+    dataset_config['GT_FOLDER'] = gt_folder
     dataset_config['SPLIT_TO_EVAL'] = args.split
-    dataset_config['SKIP_SPLIT_FOL'] = False
+    dataset_config['SKIP_SPLIT_FOL'] = skip_split_folder
     dataset_config['DO_PREPROC'] = False
-    dataset_config['TRACKERS_TO_EVAL'] = [args.tracker_dirname]
+    dataset_config['TRACKERS_TO_EVAL'] = [
+        tracker_name if tracker_name is not None else args.tracker_dirname
+    ]
     dataset_config['TRACKER_SUB_FOLDER'] = ''
-    dataset_config['TRACKERS_FOLDER'] = args.output_dir
+    dataset_config['TRACKERS_FOLDER'] = pred_folder
+
+    if seqmap_file is not None:
+        dataset_config['SEQMAP_FILE'] = seqmap_file
 
     if args.sequence_ids is not None:
         dataset_config['SEQ_INFO'] = {
@@ -48,7 +67,7 @@ def run_trackeval(tracker_dir: str, args: Namespace):
     }
 
     # Temporary write print statements to file
-    with open(os.path.join(tracker_dir, 'eval.log'), 'w') as f:
+    with open(os.path.join(tracker_output_dir, 'eval.log'), 'w') as f:
         with contextlib.redirect_stdout(f):
             evaluator = trackeval.Evaluator(eval_config)
             dataset_list = [trackeval.datasets.MotChallenge2DBox(dataset_config)]
@@ -58,6 +77,33 @@ def run_trackeval(tracker_dir: str, args: Namespace):
                     metrics_list.append(metric(metrics_config))
 
             evaluator.evaluate(dataset_list, metrics_list)
+
+
+def run_trackeval(tracker_output_dir: str, args: Namespace) -> None:
+    _run_trackeval(
+        tracker_output_dir=tracker_output_dir,
+        gt_folder=args.data_path,
+        pred_folder=args.output_dir,
+        args=args,
+        skip_split_folder=False
+    )
+
+
+def run_windowed_trackeval(tracker_output_dir: str, args: Namespace) -> str:
+    gt_folder = os.path.join(args.data_path, f'windowed-{args.dataset}-{args.split}')
+    pred_folder = os.path.dirname(tracker_output_dir)
+    seqmap_file = os.path.join(gt_folder, 'seqmaps', 'all.txt')
+    tracker_name = args.tracker_dirname
+
+    _run_trackeval(
+        tracker_output_dir=tracker_output_dir,
+        gt_folder=gt_folder,
+        pred_folder=pred_folder,
+        args=args,
+        skip_split_folder=True,
+        seqmap_file=seqmap_file,
+        tracker_name=tracker_name
+    )
 
 if __name__ == '__main__':
     parser = ArgumentParser(description='Runs TrackEval to evaluate trackers performance based on HOTA, CLEAR and Identity metrics.')
@@ -75,6 +121,11 @@ if __name__ == '__main__':
         default=None,
         help='Sequence IDs to evaluate.'
     )
+    parser.add_argument(
+        '--windowed',
+        action='store_true',
+        help='Evaluate tracking performance on fixed-length windows.'
+    )
 
     args = parser.parse_args()
 
@@ -84,8 +135,11 @@ if __name__ == '__main__':
 
     output_dir = os.path.join(args.output_dir, f'{args.dataset}-{args.split}', args.tracker_dirname)
     os.makedirs(output_dir, exist_ok=True)
-    print(f'Output directory: \"{output_dir}\".')
 
-    run_trackeval(output_dir, args)
+    if args.windowed:
+        run_windowed_trackeval(output_dir, args)
+    else:
+        run_trackeval(output_dir, args)
 
-    print(f'Written results to: \"{os.path.join(output_dir, "eval.log")}\"')
+    print(f'Written results to: "{os.path.join(output_dir, "eval.log")}"')
+

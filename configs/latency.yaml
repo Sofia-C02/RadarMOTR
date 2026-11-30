@@ -1,1 +1,2 @@
 benchmark_latency: True
+window_size: 20

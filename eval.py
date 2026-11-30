@@ -1,5 +1,4 @@
 from argparse import Namespace
-import json
 from logging import Logger
 import glob
 import os
@@ -10,7 +9,7 @@ from torch.utils.data import DataLoader
 from tqdm import tqdm
 
 import util.misc as utils
-from eval_trackeval import run_trackeval
+from eval_trackeval import run_trackeval, run_windowed_trackeval
 from tools.eval_to_markdown import to_markdown
 from datasets.radartrack import RadarSequence, build_transforms, get_image, get_sequence_paths, DATASETS
 from experiment import new_experiment
@@ -114,7 +113,7 @@ def eval(args: Namespace, _log: Logger):
     # Remove all previous track results
     for file in glob.iglob(f'{args.dataset}{"[0-9]" * 4}.txt', root_dir=output_dir):
         os.unlink(os.path.join(output_dir, file))
-    
+
     # Initialize latency benchmarking
     latency_meter = None
     if args.benchmark_latency:
@@ -129,6 +128,7 @@ def eval(args: Namespace, _log: Logger):
     transforms = build_transforms(args.dataset, args.split, args)
     def run_tracking():
         n_frames = 0
+
         for _, sequence in tqdm(sequences, desc='Evaluation', unit='Sequence'):
             dataset = RadarDataset(sequence, transforms)
             loader = DataLoader(dataset,
@@ -156,6 +156,7 @@ def eval(args: Namespace, _log: Logger):
         latency_meter.save_sequence_summary_csv(
             os.path.join(output_dir, 'latency_sequence_summary.csv')
         )
+        # Default save (window=1)
         latency_meter.save_window_summary_json(
             os.path.join(output_dir, 'latency_window_summary.json')
         )
@@ -166,8 +167,10 @@ def eval(args: Namespace, _log: Logger):
         _log.info(f'Jetson measurements: {jetson_summary}')
 
     _log.info(f'Starting evaluation.')
-
-    run_trackeval(output_dir, args)
+    if args.window_size > 1:
+        run_windowed_trackeval(output_dir, args)
+    else:
+        run_trackeval(output_dir, args)
 
     print()
     to_markdown(output_dir)
