@@ -1,5 +1,4 @@
 from argparse import Namespace
-import json
 from logging import Logger
 import glob
 import os
@@ -10,7 +9,7 @@ from torch.utils.data import DataLoader
 from tqdm import tqdm
 
 import util.misc as utils
-from eval_trackeval import run_trackeval
+from eval_trackeval import run_trackeval, run_windowed_trackeval
 from tools.eval_to_markdown import to_markdown
 from datasets.radartrack import RadarSequence, build_transforms, get_image, get_sequence_paths, DATASETS
 from experiment import new_experiment
@@ -21,8 +20,8 @@ from trackers.kf import KFTracker
 from trackers.hybrid_kf import HybridKFTracker
 
 # Benchmarking
-from benchmarking.latency_meter import SequenceLatencyMeter
-from tools.latency_to_markdown import to_markdown as latency_to_markdown
+from hyradar.benchmarking.latency_meter import SequenceLatencyMeter
+from hyradar.tools.latency_to_markdown import to_markdown as latency_to_markdown
 
 # Sacred config
 ex = new_experiment('Tracker-Eval',
@@ -115,7 +114,7 @@ def eval(args: Namespace, _log: Logger):
     # Initialize latency benchmarking
     latency_meter = None
     if args.benchmark_latency:
-        latency_meter = SequenceLatencyMeter()
+        latency_meter = SequenceLatencyMeter(window_size=args.window_size)
     _log.info(f'Starting tracking.')
 
     transforms = build_transforms(args.dataset, args.split, args)
@@ -132,23 +131,27 @@ def eval(args: Namespace, _log: Logger):
         if latency_meter is not None:
             latency_meter.set_sequence(dataset.id)
         tracker.track(loader, dataset.id, output_dir, latency_meter)
-
+    
     # Save latency measurements
     if latency_meter is not None:
-        latency_meter.save_summary_csv(
-            os.path.join(output_dir, 'latency_summary.csv')
+        latency_meter.save_sequence_summary_csv(
+            os.path.join(output_dir, 'latency_sequence_summary.csv')
         )
-        latency_meter.save_records_json(
-            os.path.join(output_dir, 'latency_records.json')
+        # Default save (window=1)
+        latency_meter.save_window_summary_json(
+            os.path.join(output_dir, 'latency_window_summary.json')
         )
 
     _log.info(f'Starting evaluation.')
-
-    run_trackeval(output_dir, args)
+    if args.window_size > 1:
+        run_windowed_trackeval(output_dir, args)
+    else:
+        run_trackeval(output_dir, args)
 
     print()
     to_markdown(output_dir)
-    latency_to_markdown(output_dir)
+    if latency_meter is not None:
+        latency_to_markdown(output_dir)
     print()
 
 
