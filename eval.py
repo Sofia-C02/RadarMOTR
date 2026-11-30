@@ -20,8 +20,8 @@ from trackers.kf import KFTracker
 from trackers.hybrid_kf import HybridKFTracker
 
 # Benchmarking
-from hyradar.benchmarking.latency_meter import SequenceLatencyMeter
-from hyradar.tools.latency_to_markdown import to_markdown as latency_to_markdown
+from hytrack.benchmarking.latency_meter import SequenceLatencyMeter
+from hytrack.tools.latency_to_markdown import to_markdown as latency_to_markdown
 
 # Sacred config
 ex = new_experiment('Tracker-Eval',
