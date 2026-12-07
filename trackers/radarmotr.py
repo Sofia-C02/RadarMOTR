@@ -42,7 +42,8 @@ class RadarMOTRTracker(Tracker):
     def get_active_track_ids(self) -> set[int]:
         if self.tracks is None or len(self.tracks) == 0:
             return set()
-        return set(self.tracks.obj_idxes.detach().cpu().tolist())
+        assigned = self.tracks.obj_idxes >= 0
+        return set(self.tracks.obj_idxes[assigned].detach().cpu().tolist())
 
     def reserve_next_id(self) -> int:
         reserved_id = int(self.model.track_base.max_obj_id)
