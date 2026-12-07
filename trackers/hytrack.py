@@ -55,12 +55,10 @@ class HyTrack(Tracker):
             # Keep latest [w, h] box size for KF track
             self.kf_box_sizes[kf_id] = boxes_xywh[i, 2:4].copy()
 
-    # shouldn't it always be in sync so we dont have to check for None?
     def _remove_mapping_by_kf_id(self, kf_id: int) -> None:
-        motr_id = self.kf_to_motr.pop(kf_id, None)
-        if motr_id is not None:
-            self.motr_to_kf.pop(motr_id, None)
-        self.kf_box_sizes.pop(kf_id, None)
+        motr_id = self.kf_to_motr.pop(kf_id)
+        self.motr_to_kf.pop(motr_id)
+        self.kf_box_sizes.pop(kf_id)
 
     def _rv_to_normalized_cxcywh(
         self,
