@@ -272,6 +272,13 @@ class RDSort:
         self.frame_count: int = 0
         self.tracker_count: int = 0
 
+    def get_active_tracks(self) -> dict[int, KalmanBoxTracker]:
+        active_tracks = {}
+        for track in self.trackers:
+            if track.time_since_update <= self.max_age:
+                active_tracks[ int(track.id + 1)] = track
+        return active_tracks
+
     def update(self, 
         dets: np.ndarray = np.empty((0, 3)),
         detection_ids: np.ndarray | None = None,
@@ -290,10 +297,6 @@ class RDSort:
 
         NOTE: The number of objects returned may differ from the number of detections provided.
         """
-        if detection_ids is not None:
-            detection_ids = np.asarray(detection_ids)
-            if len(detection_ids) != len(dets):
-                raise ValueError('detection_ids must have the same length as dets.')
         
         self.frame_count += 1
         # get predicted locations from existing trackers.
