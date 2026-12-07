@@ -7,7 +7,7 @@ from scipy.ndimage import label
 from skimage.measure import regionprops
 
 from trackers.tracker_base import Tracker
-from trackers.util.kf import RDSort
+from trackers.util.kf import KalmanBoxTracker, RDSort
 
 
 def _clip(x, x_min, x_max):
@@ -26,13 +26,17 @@ class KFTracker(Tracker):
 
         self.model = RDSort(self.max_age, self.min_hits, self.dist_threshold, self.fps)
 
+    def get_active_tracks(self) -> dict[int, KalmanBoxTracker]:
+        return self.model.get_active_tracks()
+
     def track_frame_with_proposal_ids(
         self, 
         frame: int, 
         data: tuple[torch.Tensor, dict[str, torch.Tensor]],
         detection_ids: np.ndarray | None = None,
         association_mode: str = 'none',
-        weight: float = 0.5
+        weight: float = 0.5,
+        radarmotr_boxes: torch.Tensor | None = None
     ):
         image, targets = data
         
@@ -41,11 +45,15 @@ class KFTracker(Tracker):
         max_v = img_w * self.velocity_resolution
         max_r = img_h * self.range_resolution
 
-        detections = targets['proposals'][:, :4].clone().numpy()
+        if radarmotr_boxes is None:
+            detections = targets['proposals'][:, :4].clone().numpy()
 
-        # xc,yc,w,h -> x,y,w,h
-        detections[:, 0] -= (detections[:, 2] / 2)
-        detections[:, 1] -= (detections[:, 3] / 2)
+            # xc,yc,w,h -> x,y,w,h
+            detections[:, 0] -= (detections[:, 2] / 2)
+            detections[:, 1] -= (detections[:, 3] / 2)
+        else:
+            # Already x, y, w, h
+            detections = radarmotr_boxes.detach().cpu().numpy().copy()
 
         centroids = []
         for detection in detections:
@@ -74,7 +82,7 @@ class KFTracker(Tracker):
                 else:
                     c = np.array([(y_min + y_max) / 2, (x_min + x_max) / 2])
                 
-                centroids.append(c)
+            centroids.append(c)
 
         # r,v
         centroids = np.stack(centroids)

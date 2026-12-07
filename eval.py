@@ -17,7 +17,7 @@ from trackers.tracker_base import Tracker
 from trackers.radarmotr import RadarMOTRTracker
 from trackers.sort import SortTracker
 from trackers.kf import KFTracker
-from trackers.hybrid_kf import HybridKFTracker
+from RadarMOTR.trackers.hytrack import HybridKFTracker
 
 # Benchmarking
 from hytrack.benchmarking import SequenceLatencyMeter, JetsonMonitor

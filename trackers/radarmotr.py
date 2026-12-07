@@ -39,6 +39,63 @@ class RadarMOTRTracker(Tracker):
 
         return model
 
+    def get_active_track_ids(self) -> set[int]:
+        if self.tracks is None or len(self.tracks) == 0:
+            return set()
+        return set(self.tracks.obj_idxes.detach().cpu().tolist())
+
+    def reserve_next_id(self) -> int:
+        reserved_id = int(self.model.track_base.max_obj_id)
+        self.model.track_base.max_obj_id += 1
+        return reserved_id
+
+    def _remove_postprocess_fields(self) -> None:
+        if self.tracks is not None:
+            if self.tracks.has('boxes'):
+                self.tracks.remove('boxes')
+            if self.tracks.has('labels'):
+                self.tracks.remove('labels')
+
+    def sync_from_kf(
+        self,
+        surviving_boxes: dict[int, list[float]],
+        newborn_boxes: dict[int, list[float]],
+    ) -> None:
+        device = self.device
+
+        # Remove dead tracks
+        if self.tracks is not None and len(self.tracks) > 0:
+            keep_mask = torch.zeros(len(self.tracks), dtype=torch.bool, device=device)
+
+            for idx, motr_id_tensor in enumerate(self.tracks.obj_idxes):
+                motr_id = int(motr_id_tensor.item())
+                # Update the bounding box for surviving tracks
+                if motr_id in surviving_boxes:
+                    keep_mask[idx] = True
+                    self.tracks.ref_pts[idx] = self.tracks.ref_pts.new_tensor(surviving_boxes[motr_id])
+
+            self.tracks = self.tracks[keep_mask]
+
+        # Inject newborn tracks
+        if newborn_boxes:
+            reserved_ids = list(newborn_boxes.keys())
+            # Append dummy confidence score
+            props_list = [newborn_boxes[motr_id] + [0.9] for motr_id in reserved_ids]
+            props_tensor = torch.tensor(props_list, dtype=torch.float32, device=device)
+
+            # Make newborn tracks into new Instances
+            generated = self.model._generate_empty_tracks(props_tensor)
+            # Obtain new Instances separated from the fixed set of learnable queries
+            new_instances = generated[self.model.num_queries:]
+            # Provide new instances with the reserved ids
+            new_instances.obj_idxes = torch.tensor(reserved_ids, dtype=torch.long, device=device)
+
+            if self.tracks is None or len(self.tracks) == 0:
+                self.tracks = new_instances
+            else:
+                self._remove_postprocess_fields()
+                self.tracks = Instances.cat([self.tracks, new_instances])
+
     @staticmethod
     def filter_by_score(dt_instances: Instances, score_threshold: float) -> Instances:
         keep = dt_instances.scores > score_threshold
@@ -60,9 +117,7 @@ class RadarMOTRTracker(Tracker):
         proposals = targets['proposals']
         image_size = tuple(targets['orig_size'].tolist())
 
-        if self.tracks is not None:
-            self.tracks.remove('boxes')
-            self.tracks.remove('labels')
+        self._remove_postprocess_fields()
 
         res = self.model.predict(image, image_size, self.tracks, proposals)
         self.tracks = res['track_instances']
