@@ -94,6 +94,7 @@ def _get_hard_identity_matches(
     ordinary_matches = []
     if len(remaining_dets) > 0 and len(remaining_trackers) > 0:
         remaining_dist_matrix = dist_matrix[remaining_dets][:, remaining_trackers]
+        remaining_dist_matrix = np.where(remaining_dist_matrix > dist_threshold, 1e6, remaining_dist_matrix)
         remaining_indices = linear_assignment(remaining_dist_matrix)
         # Translating indices
         for det_idx, track_idx in remaining_indices:
@@ -180,6 +181,7 @@ def associate_detections_to_trackers(
             matching_ids = ((detection_ids[:, None] == track_ids[None, :]) & (detection_ids[:, None] >= 0))
             cost_matrix[matching_ids] *= (1.0 - weight)
 
+        cost_matrix[dist_matrix > dist_threshold] = 1e6
         total_matched_indices = linear_assignment(cost_matrix)
     return _filter_matches_by_distance(total_matched_indices, dist_matrix, dist_threshold)
 
