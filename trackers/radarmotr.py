@@ -72,19 +72,31 @@ class RadarMOTRTracker(Tracker):
         dt_instances = self.filter_by_score(dt_instances, self.score_threshold)
         dt_instances = self.filter_by_area(dt_instances, self.area_threshold)
 
+        orig_boxes = self.proposals_to_xywh(
+            proposals,
+            image_size,
+            self.proposals_normalized
+        )
+
+        valid_matches = self.match_predictions_to_proposals(
+            dt_instances.boxes,
+            orig_boxes,
+            self.proposal_iou_threshold
+        )
+
         proposal_track_ids = self.get_proposal_track_ids(
             dt_instances,
-            proposals,
-            image_size
+            len(proposals),
+            valid_matches
         )
 
         # Replace predicted boxes with original detection proposals
         if self.proposal_assisted:
             self.replace_predictions_with_proposals(
                 dt_instances,
-                proposals,
-                image_size
-        )
+                orig_boxes,
+                valid_matches
+            )
 
         bbox_xywh = dt_instances.boxes
         identities = dt_instances.obj_idxes
@@ -191,63 +203,32 @@ class RadarMOTRTracker(Tracker):
 
         return valid_matches
 
+    @staticmethod
     def replace_predictions_with_proposals(
-        self,
         dt_instances: Instances,
-        proposals: torch.Tensor,
-        image_size: tuple[int, int]
+        orig_boxes: torch.Tensor,
+        valid_matches: list[tuple[int, int]]
     ) -> None:
-
-        if len(dt_instances) == 0 or len(proposals) == 0:
-            return
-
-        orig_boxes = self.proposals_to_xywh(
-            proposals,
-            image_size,
-            self.proposals_normalized
-        )
-        pred_boxes = dt_instances.boxes
-
-        valid_matches = self.match_predictions_to_proposals(
-            pred_boxes,
-            orig_boxes,
-            self.proposal_iou_threshold
-        )
 
         if not valid_matches:
             return
 
-        pred_indices = torch.as_tensor([pred_idx for (pred_idx, _) in valid_matches], dtype=torch.long, device=pred_boxes.device)
+        pred_indices = torch.as_tensor([pred_idx for (pred_idx, _) in valid_matches], dtype=torch.long, device=dt_instances.boxes.device)
         orig_indices = torch.as_tensor([orig_idx for (_, orig_idx) in valid_matches], dtype=torch.long, device=orig_boxes.device)
 
-        updated_boxes = pred_boxes.clone()
+        updated_boxes = dt_instances.boxes.clone()
         updated_boxes[pred_indices] = orig_boxes[orig_indices]
 
         dt_instances.boxes = updated_boxes
 
+    @staticmethod
     def get_proposal_track_ids(
-        self,
         dt_instances: Instances,
-        proposals: torch.Tensor,
-        image_size: tuple[int, int]
+        num_proposals: int,
+        valid_matches: list[tuple[int, int]]
     ) -> np.ndarray:
 
-        proposal_track_ids = np.full(len(proposals), -1, dtype=np.int64)
-
-        if len(dt_instances) == 0 or len(proposals) == 0:
-            return proposal_track_ids
-
-        orig_boxes = self.proposals_to_xywh(
-            proposals,
-            image_size,
-            self.proposals_normalized
-        )
-
-        valid_matches = self.match_predictions_to_proposals(
-            dt_instances.boxes,
-            orig_boxes,
-            self.proposal_iou_threshold
-        )
+        proposal_track_ids = np.full(num_proposals, -1, dtype=np.int64)
 
         if not valid_matches:
             return proposal_track_ids
