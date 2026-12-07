@@ -37,7 +37,7 @@ class HyTrack(Tracker):
 
         return kf_ids
 
-    def update_id_mapping(self, motr_ids: np.ndarray, kf_ids: np.ndarray, boxes_xywh: np.ndarray):
+    def update_id_mapping(self, motr_ids: np.ndarray, kf_ids: np.ndarray, boxes_xywh: np.ndarray) -> None:
         if len(motr_ids) != len(kf_ids):
             raise ValueError('RadarMOTR and KF ID arrays must have equal length.')
 
@@ -48,9 +48,21 @@ class HyTrack(Tracker):
             motr_id = int(motr_id)
             kf_id = int(kf_id)
 
-            if motr_id not in self.motr_to_kf:
-                self.motr_to_kf[motr_id] = kf_id
-                self.kf_to_motr[kf_id] = motr_id
+            existing_kf_id = self.motr_to_kf.get(motr_id)
+            existing_motr_id = self.kf_to_motr.get(kf_id)
+            if existing_kf_id is not None and existing_kf_id != kf_id:
+                raise RuntimeError(
+                    f'RadarMOTR ID {motr_id} is already mapped to KF ID {existing_kf_id}, '
+                    f'but association returned KF ID {kf_id}.'
+                )
+            if existing_motr_id is not None and existing_motr_id != motr_id:
+                raise RuntimeError(
+                    f'KF ID {kf_id} is already mapped to RadarMOTR ID {existing_motr_id}, '
+                    f'but association returned RadarMOTR ID {motr_id}.'
+                )
+
+            self.motr_to_kf[motr_id] = kf_id
+            self.kf_to_motr[kf_id] = motr_id
 
             # Keep latest [w, h] box size for KF track
             self.kf_box_sizes[kf_id] = boxes_xywh[i, 2:4].copy()
@@ -99,7 +111,7 @@ class HyTrack(Tracker):
             self._remove_mapping_by_kf_id(kf_id)
 
         # Get RadarMOTR old tracks (includes surviving and dead tracks)
-        existing_motr_ids = self.radarmotr_tracker.get_active_trackf_ids()
+        existing_motr_ids = self.radarmotr_tracker.get_active_track_ids()
 
         surviving_boxes = {}
         newborn_boxes = {}
@@ -127,7 +139,10 @@ class HyTrack(Tracker):
         # and bounding boxes for newborn tracks
         self.radarmotr_tracker.sync_from_kf(surviving_boxes, newborn_boxes)
 
-    def _unnormalize_cxcywh(self, data: tuple[torch.Tensor, dict[str, torch.Tensor]]):
+    def _unnormalize_cxcywh(
+        self, 
+        data: tuple[torch.Tensor, dict[str, torch.Tensor]]
+    ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
         image, targets = data
         kf_targets = targets.copy()
         kf_targets['proposals'] = targets['proposals'].clone()
@@ -143,7 +158,7 @@ class HyTrack(Tracker):
         self,
         frame: int,
         data: tuple[torch.Tensor, dict[str, torch.Tensor]]
-    ):
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         _, targets = data
 
         use_radarmotr = self.selector.should_use_radarmotr(frame)

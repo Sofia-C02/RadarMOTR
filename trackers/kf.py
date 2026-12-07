@@ -85,7 +85,8 @@ class KFTracker(Tracker):
             centroids.append(c)
 
         # r,v
-        centroids = np.stack(centroids)
+
+        centroids = np.asarray(centroids).reshape(-1, 2)
 
         centroids *= np.array([self.range_resolution, self.velocity_resolution])
         centroids[:, 0] = centroids[:, 0] * -1 + max_r
