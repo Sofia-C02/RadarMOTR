@@ -47,5 +47,5 @@ class Tracker(ABC):
         with open(os.path.join(output_dir, f'{seq_id}.txt'), 'w') as f:
             f.writelines(lines)
 
-    def reset(self):
+    def reset(self, seq_id: str | None = None):
         pass
