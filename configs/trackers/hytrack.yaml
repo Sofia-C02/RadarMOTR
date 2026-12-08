@@ -1,0 +1,19 @@
+#---Model---
+# Tracker model to evaluate (Options: 'RadarMOTR', 'SORT', 'KF', 'HyTrack'. Default is 'RadarMOTR')
+tracker: 'HyTrack'
+
+# Name of the directory where the track files are stored
+tracker_dirname: 'hytrack'
+
+#---Selector config---
+# Window-level tracker selector (Options: 'oracle')
+selector: 'oracle'
+selector_window_size: 20
+oracle_labels_path: ''
+
+#---HyTrack association config---
+association_mode: 'none'
+weight: 0.5
+
+# Override kf.yaml so RadarMOTR receives normalized proposals
+proposals_normalized: true

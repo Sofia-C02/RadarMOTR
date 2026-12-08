@@ -1,6 +1,9 @@
 from argparse import Namespace
+from pathlib import Path
 import torch
 import numpy as np
+
+from hytrack.selectors.oracle import OracleSelector
 
 from trackers.kf import KFTracker
 from trackers.radarmotr import RadarMOTRTracker
@@ -20,7 +23,16 @@ class HyTrack(Tracker):
         self.motr_to_kf: dict[int, int] = {}
         self.kf_to_motr: dict[int, int] = {}
 
-        self.selector = ...  # TODO
+        if args.selector == 'oracle':
+            if not args.oracle_labels_path:
+                raise ValueError('args.oracle_labels_path must be set when selector == "oracle".')
+            self.selector = OracleSelector(
+                labels_csv=Path(args.oracle_labels_path),
+                window_size=args.selector_window_size,
+            )
+        else:
+            raise ValueError(f'Unsupported selector "{args.selector}".')
+        
         self.prev_use_radarmotr: bool | None = None
 
         # Cache box [w, h] sizes (in pixels) per KF track ID
@@ -224,11 +236,11 @@ class HyTrack(Tracker):
         self.prev_use_radarmotr = use_radarmotr
         return bbox_xywh, identities
 
-    def reset(self):
+    def reset(self, seq_id: str | None = None):
         self.kf_tracker.reset()
         self.radarmotr_tracker.reset()
         self.motr_to_kf.clear()
         self.kf_to_motr.clear()
         self.kf_box_sizes.clear()
         self.prev_use_radarmotr = None
-        # TODO: Reset self.selector if stateful
+        self.selector.reset(seq_id)
