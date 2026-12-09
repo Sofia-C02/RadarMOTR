@@ -1,9 +1,12 @@
 from argparse import Namespace
+from collections import defaultdict
 from pathlib import Path
 import torch
 import numpy as np
+from scipy.optimize import linear_sum_assignment
 
 from hytrack.selectors.oracle import OracleSelector
+from datasets.radartrack import STANDARDIZATION
 
 from trackers.kf import KFTracker
 from trackers.radarmotr import RadarMOTRTracker
@@ -20,8 +23,14 @@ class HyTrack(Tracker):
         self.association_mode = args.association_mode
         self.weight = args.weight
 
-        self.motr_to_kf: dict[int, int] = {}
-        self.kf_to_motr: dict[int, int] = {}
+        self.motr_to_kf = {}
+        self.kf_to_motr = {}
+
+        # ID handover
+        self.link_scores = defaultdict(float)
+        self.link_decay = args.link_decay
+        self.link_margin = args.link_margin
+        self.link_seed = args.link_seed
 
         if args.selector == 'oracle':
             if not args.oracle_labels_path:
@@ -33,10 +42,14 @@ class HyTrack(Tracker):
         else:
             raise ValueError(f'Unsupported selector "{args.selector}".')
         
-        self.prev_use_radarmotr: bool | None = None
+        self.prev_use_radarmotr = None
 
         # Cache box [w, h] sizes (in pixels) per KF track ID
-        self.kf_box_sizes: dict[int, np.ndarray] = {}
+        self.kf_box_sizes = {}
+
+        stats = STANDARDIZATION[args.dataset]
+        self.img_mean = float(stats['mean'][0])
+        self.img_std = float(stats['std'][0])
 
     def map_motr_ids_to_kf_ids(self, motr_ids: np.ndarray) -> np.ndarray | None:
         if self.association_mode == 'none' or not self.motr_to_kf:
@@ -49,40 +62,154 @@ class HyTrack(Tracker):
 
         return kf_ids
 
+    def _verify_bidirectional_map(self) -> None:
+        if len(self.motr_to_kf) != len(self.kf_to_motr) or not all(
+            self.kf_to_motr.get(k) == m for m, k in self.motr_to_kf.items()
+        ):
+            raise RuntimeError('Bidirectional mapping out of sync between motr_to_kf and kf_to_motr.')
+
+    def _remove_mapping_by_kf_id(
+        self,
+        kf_id: int,
+        clear_scores: bool = True,
+        clear_box_size: bool = True,
+    ) -> None:
+        motr_id = self.kf_to_motr.pop(kf_id)
+        self.motr_to_kf.pop(motr_id)
+        if clear_box_size:
+            self.kf_box_sizes.pop(kf_id, None)
+        if clear_scores:
+            stale = [id_pair for id_pair in self.link_scores if id_pair[0] == motr_id or id_pair[1] == kf_id]
+            for id_pair in stale:
+                self.link_scores.pop(id_pair)
+
+    def _should_link_ids(self, motr_id: int, kf_id: int, candidate_score: float) -> bool:
+        old_kf = self.motr_to_kf.get(motr_id)
+        old_motr = self.kf_to_motr.get(kf_id)
+
+        # If neither ID has an existing link, accept immediately
+        if old_kf is None and old_motr is None:
+            return True
+
+        # Require candidate_score to beat any existing link on either side by link_margin
+        existing_score = max(
+            self.link_scores.get((motr_id, old_kf), 0.0),
+            self.link_scores.get((old_motr, kf_id), 0.0),
+        )
+        return candidate_score > existing_score + self.link_margin
+
     def update_id_mapping(self, motr_ids: np.ndarray, kf_ids: np.ndarray, boxes_xywh: np.ndarray) -> None:
         if len(motr_ids) != len(kf_ids):
             raise ValueError('RadarMOTR and KF ID arrays must have equal length.')
 
+        if self.association_mode == 'hard':
+            for i, (motr_id, kf_id) in enumerate(zip(motr_ids, kf_ids)):
+                if motr_id < 0 or kf_id < 0:
+                    continue
+
+                motr_id = int(motr_id)
+                kf_id = int(kf_id)
+
+                existing_kf_id = self.motr_to_kf.get(motr_id)
+                existing_motr_id = self.kf_to_motr.get(kf_id)
+                if existing_kf_id is not None and existing_kf_id != kf_id:
+                    raise RuntimeError(
+                        f'RadarMOTR ID {motr_id} is already mapped to KF ID {existing_kf_id}, '
+                        f'but hard association returned KF ID {kf_id}.'
+                    )
+                if existing_motr_id is not None and existing_motr_id != motr_id:
+                    raise RuntimeError(
+                        f'KF ID {kf_id} is already mapped to RadarMOTR ID {existing_motr_id}, '
+                        f'but hard association returned RadarMOTR ID {motr_id}.'
+                    )
+
+                self.motr_to_kf[motr_id] = kf_id
+                self.kf_to_motr[kf_id] = motr_id
+                self.kf_box_sizes[kf_id] = boxes_xywh[i, 2:4].copy()
+
+            self._verify_bidirectional_map()
+            return
+
+        # Decay scores and delete dead ID pairs
+        for id_pair in list(self.link_scores.keys()):
+            self.link_scores[id_pair] *= self.link_decay
+            if self.link_scores[id_pair] < 1e-3:
+                self.link_scores.pop(id_pair)
+
+        # Add +1 to current frame ID pair scores and record [w, h] boxes by KF ID
+        current_box_by_kf = {}
         for i, (motr_id, kf_id) in enumerate(zip(motr_ids, kf_ids)):
-            if motr_id < 0 or kf_id < 0:
+            if kf_id < 0:
+                continue
+
+            kf_id = int(kf_id)
+            current_box_by_kf[kf_id] = boxes_xywh[i, 2:4].copy()
+
+            if motr_id < 0:
                 continue
 
             motr_id = int(motr_id)
-            kf_id = int(kf_id)
+            self.link_scores[(motr_id, kf_id)] += 1.0
 
-            existing_kf_id = self.motr_to_kf.get(motr_id)
-            existing_motr_id = self.kf_to_motr.get(kf_id)
-            if existing_kf_id is not None and existing_kf_id != kf_id:
-                raise RuntimeError(
-                    f'RadarMOTR ID {motr_id} is already mapped to KF ID {existing_kf_id}, '
-                    f'but association returned KF ID {kf_id}.'
-                )
-            if existing_motr_id is not None and existing_motr_id != motr_id:
-                raise RuntimeError(
-                    f'KF ID {kf_id} is already mapped to RadarMOTR ID {existing_motr_id}, '
-                    f'but association returned RadarMOTR ID {motr_id}.'
-                )
+        # Update cached box sizes for active KF tracks seen on this frame
+        active_kf_ids = set(self.kf_tracker.get_active_tracks().keys())
+        for kf_id, box_wh in current_box_by_kf.items():
+            if kf_id in active_kf_ids:
+                self.kf_box_sizes[kf_id] = box_wh
 
+        if not self.link_scores:
+            self._verify_bidirectional_map()
+            return
+
+        # Restrict Hungarian assignment to currently active tracks
+        active_motr_ids = set(self.radarmotr_tracker.get_active_track_ids())
+
+        all_motr_ids = sorted({motr_id for motr_id, _ in self.link_scores if motr_id in active_motr_ids})
+        motr_idx = {motr_id: idx for idx, motr_id in enumerate(all_motr_ids)}
+        all_kf_ids = sorted({kf_id for _, kf_id in self.link_scores if kf_id in active_kf_ids})
+        kf_idx = {kf_id: idx for idx, kf_id in enumerate(all_kf_ids)}
+
+
+        if not all_motr_ids or not all_kf_ids:
+            self._verify_bidirectional_map()
+            return
+
+        score_matrix = np.zeros((len(all_motr_ids), len(all_kf_ids)), dtype=np.float64)
+        for (motr_id, kf_id), score in self.link_scores.items():
+            if motr_id in motr_idx and kf_id in kf_idx:
+                score_matrix[motr_idx[motr_id], kf_idx[kf_id]] = score
+
+        row_ind, col_ind = linear_sum_assignment(-score_matrix)
+
+        # Evaluate all proposed pairs against current mappings before mutating
+        accepted_pairs = []
+        for row, col in zip(row_ind, col_ind):
+            candidate_score = score_matrix[row, col]
+            if candidate_score <= 0.0:
+                continue
+
+            motr_id = all_motr_ids[row]
+            kf_id = all_kf_ids[col]
+
+            # If candidate should be accepted
+            if self.motr_to_kf.get(motr_id) != kf_id and self._should_link_ids(motr_id, kf_id, candidate_score):
+                accepted_pairs.append((motr_id, kf_id))
+
+        # Evict displaced mappings and insert accepted candidates as a batch
+        for motr_id, kf_id in accepted_pairs:
+            old_kf = self.motr_to_kf.get(motr_id)
+            if old_kf is not None:
+                self._remove_mapping_by_kf_id(old_kf, False, False)
+            if kf_id in self.kf_to_motr:
+                self._remove_mapping_by_kf_id(kf_id, False, False)
+
+
+        for motr_id, kf_id in accepted_pairs:
             self.motr_to_kf[motr_id] = kf_id
             self.kf_to_motr[kf_id] = motr_id
 
-            # Keep latest [w, h] box size for KF track
-            self.kf_box_sizes[kf_id] = boxes_xywh[i, 2:4].copy()
+        self._verify_bidirectional_map()
 
-    def _remove_mapping_by_kf_id(self, kf_id: int) -> None:
-        motr_id = self.kf_to_motr.pop(kf_id)
-        self.motr_to_kf.pop(motr_id)
-        self.kf_box_sizes.pop(kf_id)
 
     def _rv_to_normalized_cxcywh(
         self,
@@ -111,7 +238,7 @@ class HyTrack(Tracker):
 
         # Obtain KF active tracks (includes surviving, newborn, and tentative tracks)
         active_kf_tracks = self.kf_tracker.get_active_tracks()
-        
+
         # Obtain KF dead tracks
         dead_kf_ids = []
         for kf_id in self.kf_to_motr:
@@ -120,20 +247,20 @@ class HyTrack(Tracker):
 
         # Remove dead tracks from RadarMOTR_ID <-> KF_ID map
         for kf_id in dead_kf_ids:
-            self._remove_mapping_by_kf_id(kf_id)
+            self._remove_mapping_by_kf_id(kf_id, True, True)
 
-        # Get RadarMOTR old tracks (includes surviving and dead tracks)
+        # Get active RadarMOTR track IDs to separate surviving tracks from newborn tracks
         existing_motr_ids = self.radarmotr_tracker.get_active_track_ids()
 
         surviving_boxes = {}
         newborn_boxes = {}
         for kf_id, track in active_kf_tracks.items():
-            # Skip Tentative KF tracks
-            if kf_id not in self.kf_to_motr:
+            # Skip Tentative KF tracks or KF track does not have a box size
+            if kf_id not in self.kf_to_motr or kf_id not in self.kf_box_sizes:
                 continue
 
             motr_id = self.kf_to_motr[kf_id]
-           
+
             x_pred = track.kf.F @ track.kf.x
             wh_px = self.kf_box_sizes[kf_id]
             norm_box = self._rv_to_normalized_cxcywh(
@@ -151,11 +278,16 @@ class HyTrack(Tracker):
         # and bounding boxes for newborn tracks
         self.radarmotr_tracker.sync_from_kf(surviving_boxes, newborn_boxes)
 
-    def _unnormalize_cxcywh(
-        self, 
+    def _unstandardize_image(self, image: torch.Tensor) -> torch.Tensor:
+        return image * self.img_std + self.img_mean
+
+    def _unnormalize_kf_inputs(
+        self,
         data: tuple[torch.Tensor, dict[str, torch.Tensor]]
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
         image, targets = data
+        kf_image = self._unstandardize_image(image)
+
         kf_targets = targets.copy()
         kf_targets['proposals'] = targets['proposals'].clone()
 
@@ -164,7 +296,8 @@ class HyTrack(Tracker):
             img_w, img_h, img_w, img_h
         ])
         kf_targets['proposals'][:, :4] *= scale
-        return (image, kf_targets)
+        
+        return (kf_image, kf_targets)
 
     def track_frame(
         self,
@@ -187,9 +320,10 @@ class HyTrack(Tracker):
             detection_ids = self.map_motr_ids_to_kf_ids(motr_ids_np)
 
             # Pass in the RadarMOTR active track bounding boxes to KF
+            kf_image = self._unstandardize_image(data[0])
             _, _, proposal_kf_ids = self.kf_tracker.track_frame_with_proposal_ids(
                 frame,
-                data,
+                (kf_image, targets),
                 detection_ids,
                 self.association_mode,
                 self.weight,
@@ -207,11 +341,11 @@ class HyTrack(Tracker):
             identities = motr_ids
         # KF Active
         else:
-            kf_data = self._unnormalize_cxcywh(data)
+            kf_data = self._unnormalize_kf_inputs(data)
 
             bbox_xywh, kf_ids, proposal_kf_ids = self.kf_tracker.track_frame_with_proposal_ids(frame, kf_data)
 
-            # Pre-allocate newborn KF tracks born during RadarMOTR sleep
+            # Pre-allocate RadarMOTR IDs and seed link scores for newborn KF tracks during sleep
             newborn_mapped_ids = []
             for kf_id in kf_ids.tolist():
                 kf_id = int(kf_id)
@@ -219,6 +353,7 @@ class HyTrack(Tracker):
                     new_motr_id = self.radarmotr_tracker.reserve_next_id()
                     self.kf_to_motr[kf_id] = new_motr_id
                     self.motr_to_kf[new_motr_id] = kf_id
+                    self.link_scores[(new_motr_id, kf_id)] = self.link_seed
                 newborn_mapped_ids.append(self.kf_to_motr[kf_id])
 
             identities = torch.tensor(newborn_mapped_ids, dtype=torch.long, device=kf_ids.device)
@@ -242,5 +377,6 @@ class HyTrack(Tracker):
         self.motr_to_kf.clear()
         self.kf_to_motr.clear()
         self.kf_box_sizes.clear()
+        self.link_scores.clear()
         self.prev_use_radarmotr = None
         self.selector.reset(seq_id)

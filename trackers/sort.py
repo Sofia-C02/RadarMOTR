@@ -51,5 +51,5 @@ class SortTracker(Tracker):
 
         return bbox_xywh, identities
 
-    def reset(self):
+    def reset(self, seq_id: str | None = None):
         self.model.reset()
