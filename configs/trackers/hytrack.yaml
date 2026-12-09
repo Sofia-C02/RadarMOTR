@@ -15,5 +15,10 @@ oracle_labels_path: ''
 association_mode: 'none'
 weight: 0.5
 
-# Override kf.yaml so RadarMOTR receives normalized proposals
+#---HyTrack ID linker config---
+link_decay: 0.95
+link_margin: 3.0
+link_seed: 10.0
+
+augment_data: true
 proposals_normalized: true

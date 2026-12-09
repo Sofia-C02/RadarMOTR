@@ -298,7 +298,7 @@ class RadarMOTRTracker(Tracker):
 
         return proposal_track_ids
     
-    def reset(self):
+    def reset(self, seq_id: str | None = None):
         self.model.reset()
         self.tracks = None
 
