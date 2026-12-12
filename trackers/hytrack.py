@@ -5,6 +5,11 @@ import torch
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
+from hytrack.features.window_extractor import (
+    WindowFeatureExtractor,
+    unnormalize_kf_inputs,
+)
+from hytrack.selectors.learned_selector import LearnedSelector
 from hytrack.selectors.oracle import OracleSelector
 from datasets.radartrack import STANDARDIZATION
 
@@ -32,6 +37,9 @@ class HyTrack(Tracker):
         self.link_margin = args.link_margin
         self.link_seed = args.link_seed
 
+        self.selector_type = args.selector
+        self.feature_extractor: WindowFeatureExtractor | None = None
+
         if args.selector == 'oracle':
             if not args.oracle_labels_path:
                 raise ValueError('args.oracle_labels_path must be set when selector == "oracle".')
@@ -39,9 +47,23 @@ class HyTrack(Tracker):
                 labels_csv=Path(args.oracle_labels_path),
                 window_size=args.selector_window_size,
             )
+        elif args.selector == 'learned':
+            if not args.learned_model_path:
+                raise ValueError('args.learned_model_path must be set when selector == "learned".')
+            self.feature_extractor = WindowFeatureExtractor(
+                args=args,
+                window_size=args.selector_window_size,
+            )
+            self.selector = LearnedSelector(
+                model_path=Path(args.learned_model_path),
+                window_size=args.selector_window_size,
+                threshold=args.selector_threshold,
+                use_oof=args.selector_use_oof,
+            )
+
         else:
             raise ValueError(f'Unsupported selector "{args.selector}".')
-        
+            
         self.prev_use_radarmotr = None
 
         # Cache box [w, h] sizes (in pixels) per KF track ID
@@ -281,24 +303,6 @@ class HyTrack(Tracker):
     def _unstandardize_image(self, image: torch.Tensor) -> torch.Tensor:
         return image * self.img_std + self.img_mean
 
-    def _unnormalize_kf_inputs(
-        self,
-        data: tuple[torch.Tensor, dict[str, torch.Tensor]]
-    ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
-        image, targets = data
-        kf_image = self._unstandardize_image(image)
-
-        kf_targets = targets.copy()
-        kf_targets['proposals'] = targets['proposals'].clone()
-
-        img_h, img_w = kf_targets['orig_size'].tolist()
-        scale = kf_targets['proposals'].new_tensor([
-            img_w, img_h, img_w, img_h
-        ])
-        kf_targets['proposals'][:, :4] *= scale
-        
-        return (kf_image, kf_targets)
-
     def track_frame(
         self,
         frame: int,
@@ -306,7 +310,13 @@ class HyTrack(Tracker):
     ) -> tuple[torch.Tensor, torch.Tensor]:
         _, targets = data
 
-        use_radarmotr = self.selector.should_use_radarmotr(frame)
+        kf_data = None
+        if self.feature_extractor is not None:
+            kf_data = unnormalize_kf_inputs(data, self.img_mean, self.img_std)
+            boundary_features = self.feature_extractor.update(frame, kf_data)
+            use_radarmotr = self.selector.should_use_radarmotr(frame, boundary_features)
+        else:
+            use_radarmotr = self.selector.should_use_radarmotr(frame)
 
         # KF -> RadarMOTR handoff
         if use_radarmotr and self.prev_use_radarmotr is False:
@@ -341,7 +351,8 @@ class HyTrack(Tracker):
             identities = motr_ids
         # KF Active
         else:
-            kf_data = self._unnormalize_kf_inputs(data)
+            if kf_data is None:
+                kf_data = unnormalize_kf_inputs(data, self.img_mean, self.img_std)
 
             bbox_xywh, kf_ids, proposal_kf_ids = self.kf_tracker.track_frame_with_proposal_ids(frame, kf_data)
 
@@ -380,3 +391,6 @@ class HyTrack(Tracker):
         self.link_scores.clear()
         self.prev_use_radarmotr = None
         self.selector.reset(seq_id)
+        if self.feature_extractor is not None:
+            self.feature_extractor.reset(seq_id)
+
