@@ -7,6 +7,7 @@ from scipy.ndimage import label
 from skimage.measure import regionprops
 
 from trackers.tracker_base import Tracker
+from trackers.radarmotr import RadarMOTRTracker
 from trackers.util.kf import KalmanBoxTracker, RDSort
 
 
@@ -26,8 +27,59 @@ class KFTracker(Tracker):
 
         self.model = RDSort(self.max_age, self.min_hits, self.dist_threshold, self.fps)
 
+        self.conf_threshold = args.score_threshold
+        # Statistics for feature extraction
+        self.last_frame_stats = {}
+
     def get_active_tracks(self) -> dict[int, KalmanBoxTracker]:
         return self.model.get_active_tracks()
+
+    def get_last_frame_stats(self) -> dict[str, float]:
+            return self.last_frame_stats
+
+    def _compute_low_confidence_association_rate(
+        self,
+        targets: dict[str, torch.Tensor],
+        indices: np.ndarray,
+        radarmotr_boxes: torch.Tensor | None,
+    ) -> float:
+        
+        if radarmotr_boxes is not None or targets['proposals'].shape[1] != 5 or len(indices) == 0:
+            return 0.0
+
+        # confidence scores of proposals that matched active tracks
+        matched_confidence = targets['proposals'][indices, 4].detach().cpu().numpy()
+        return float(np.mean(matched_confidence < self.conf_threshold))
+
+    def _compute_pairwise_proposal_iou(self, boxes_xywh: np.ndarray) -> tuple[float, float]:
+        n = len(boxes_xywh)
+        # if 0 or 1 boxes, there is no overlap
+        if n < 2:
+            return 0.0, 0.0
+
+        boxes_t = torch.from_numpy(boxes_xywh)
+
+        iou_matrix = RadarMOTRTracker.calculate_iou(boxes_t, boxes_t)
+        row_idx, col_idx = torch.triu_indices(n, n, offset=1)
+        pair_ious = iou_matrix[row_idx, col_idx]
+
+        return float(pair_ious.max().item()), float(pair_ious.mean().item())
+
+    def _compute_detection_stats(
+        self,
+        targets: dict[str, torch.Tensor],
+        radarmotr_boxes: torch.Tensor | None,
+    ) -> tuple[float, float, float]:
+        if radarmotr_boxes is not None or targets['proposals'].shape[1] != 5:
+            return 0.0, 1.0, 1.0
+
+        proposals = targets['proposals']
+        proposal_count = len(proposals)
+        if proposal_count == 0:
+            return 0.0, 1.0, 1.0
+
+        confidence = proposals[:, 4].detach().cpu().numpy()
+        return float(proposal_count), float(np.min(confidence)), float(np.mean(confidence))
 
     def track_frame_with_proposal_ids(
         self, 
@@ -106,6 +158,21 @@ class KFTracker(Tracker):
         tracks_boxes = detections[indices]
         ids = tracks[:, 2].astype(np.int32)
 
+        low_confidence_rate = self._compute_low_confidence_association_rate(targets, indices, radarmotr_boxes)
+        iou_max, iou_mean = self._compute_pairwise_proposal_iou(detections)
+        proposal_count, proposal_confidence_min, proposal_confidence_mean = self._compute_detection_stats(targets, radarmotr_boxes)
+        self.last_frame_stats = {
+            **self.model.last_frame_stats,
+            # Association Ambiguity
+            'low_confidence_association_rate': low_confidence_rate,
+            'proposal_iou_max': iou_max,
+            'proposal_iou_mean': iou_mean,
+            # Detection State
+            'proposal_count': proposal_count,
+            'proposal_confidence_min': proposal_confidence_min,
+            'proposal_confidence_mean': proposal_confidence_mean,
+        }
+
         identities = torch.tensor(ids, dtype=torch.int64)
 
         proposal_track_ids = np.full(len(detections), -1, dtype=np.int64)
@@ -120,3 +187,4 @@ class KFTracker(Tracker):
 
     def reset(self, seq_id: str | None = None):
         self.model.reset()
+        self.last_frame_stats = {}

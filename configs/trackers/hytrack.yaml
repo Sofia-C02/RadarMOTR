@@ -6,10 +6,14 @@ tracker: 'HyTrack'
 tracker_dirname: 'hytrack'
 
 #---Selector config---
-# Window-level tracker selector (Options: 'oracle')
+# Window-level tracker selector (Options: 'oracle', 'learned')
 selector: 'oracle'
 selector_window_size: 20
 oracle_labels_path: ''
+learned_model_path: ''
+selector_threshold: 0.5
+selector_use_oof: true
+
 
 #---HyTrack association config---
 association_mode: 'none'
