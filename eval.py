@@ -46,6 +46,7 @@ ex.add_named_config('hytrack', hytrack_cfg)
 
 # Benchmark
 ex.add_named_config('latency', os.path.join('configs', 'latency.yaml'))
+ex.add_named_config('jetson', os.path.join('configs', 'jetson.yaml'))
 
 
 class RadarDataset(RadarSequence):
@@ -122,6 +123,13 @@ def eval(args: Namespace, _log: Logger):
     latency_meter = None
     if args.benchmark_latency:
         latency_meter = SequenceLatencyMeter(window_size=args.window_size)
+
+        jetson_monitor = None
+    if args.benchmark_jetson:
+        from hytrack.benchmarking.jetson_monitor import SequenceJetsonMonitor
+        from hytrack.tools.jetson_to_markdown import to_markdown as jetson_to_markdown
+
+        jetson_monitor = SequenceJetsonMonitor(interval=args.jetson_interval)
     _log.info(f'Starting tracking.')
 
     transforms = build_transforms(args.dataset, args.split, args)
@@ -137,7 +145,15 @@ def eval(args: Namespace, _log: Logger):
         tracker.reset(seq_id=dataset.id)
         if latency_meter is not None:
             latency_meter.set_sequence(dataset.id)
+        if jetson_monitor is not None:
+            jetson_monitor.set_sequence(dataset.id)
+            jetson_monitor.start()
+
         tracker.track(loader, dataset.id, output_dir, latency_meter)
+
+        if jetson_monitor is not None:
+            jetson_monitor.stop()
+            jetson_monitor.record_sequence(len(dataset))
     
     # Save latency measurements
     if latency_meter is not None:
@@ -147,6 +163,11 @@ def eval(args: Namespace, _log: Logger):
         # Default save (window=1)
         latency_meter.save_window_summary_json(
             os.path.join(output_dir, 'latency_window_summary.json')
+        )
+
+    if jetson_monitor is not None:
+        jetson_monitor.save_sequence_summary_csv(
+            os.path.join(output_dir, 'jetson_sequence_summary.csv')
         )
 
     _log.info(f'Starting evaluation.')
@@ -159,6 +180,8 @@ def eval(args: Namespace, _log: Logger):
     to_markdown(output_dir)
     if latency_meter is not None:
         latency_to_markdown(output_dir)
+    if jetson_monitor is not None:
+        jetson_to_markdown(output_dir)
     print()
 
 
