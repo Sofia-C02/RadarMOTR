@@ -7,6 +7,7 @@ import sacred
 import torch
 from torch.utils.data import DataLoader
 from tqdm import tqdm
+import yaml
 
 import util.misc as utils
 from eval_trackeval import run_trackeval, run_windowed_trackeval
@@ -17,13 +18,12 @@ from trackers.tracker_base import Tracker
 from trackers.radarmotr import RadarMOTRTracker
 from trackers.sort import SortTracker
 from trackers.kf import KFTracker
-from RadarMOTR.trackers.hytrack import HybridKFTracker
+from trackers.hytrack import HyTrack
+
 
 # Benchmarking
-from hytrack.benchmarking import SequenceLatencyMeter, JetsonMonitor
-from hytrack.tools.latency_to_markdown import (
-    to_markdown as latency_to_markdown,
-)
+from hytrack.benchmarking.latency_meter import SequenceLatencyMeter
+from hytrack.tools.latency_to_markdown import to_markdown as latency_to_markdown
 
 # Sacred config
 ex = new_experiment('Tracker-Eval',
@@ -37,7 +37,12 @@ ex.add_named_config('resnet18', os.path.join('configs', 'resnet18.yaml'))
 ex.add_named_config('debug', os.path.join('configs', 'eval_debug.yaml'))
 ex.add_named_config('sort', os.path.join('configs', 'trackers', 'sort.yaml'))
 ex.add_named_config('kf', os.path.join('configs', 'trackers', 'kf.yaml'))
-ex.add_named_config('hybrid_kf', os.path.join('configs', 'trackers', 'hybrid_kf.yaml'))
+hytrack_cfg = {}
+for cfg_name in ('radarmotr.yaml', 'kf.yaml', 'hytrack.yaml'):
+    with open(os.path.join('configs', 'trackers', cfg_name), 'r', encoding='utf-8') as f:
+        hytrack_cfg.update(yaml.safe_load(f) or {})
+ex.add_named_config('hytrack', hytrack_cfg)
+
 
 # Benchmark
 ex.add_named_config('latency', os.path.join('configs', 'latency.yaml'))
@@ -81,8 +86,8 @@ def build_tracker(tracker: str, **kwargs) -> Tracker:
         model = SortTracker(**kwargs)
     elif tracker == 'KF':
         model = KFTracker(**kwargs)
-    elif tracker == 'HybridKF':
-        model = HybridKFTracker(**kwargs)
+    elif tracker == 'HyTrack':
+        model = HyTrack(**kwargs)
     elif tracker is None:
         raise ValueError('Please select the tracker to evaluate by passing: "RadarMOTR" or "SORT".')
     else:
@@ -113,44 +118,43 @@ def eval(args: Namespace, _log: Logger):
     # Remove all previous track results
     for file in glob.iglob(f'{args.dataset}{"[0-9]" * 4}.txt', root_dir=output_dir):
         os.unlink(os.path.join(output_dir, file))
-
+    
     # Initialize latency benchmarking
     latency_meter = None
     if args.benchmark_latency:
         latency_meter = SequenceLatencyMeter(window_size=args.window_size)
 
-    # Initialize jetson benchmarking
-    jetson_monitor = None
+        jetson_monitor = None
     if args.benchmark_jetson:
-        jetson_monitor = JetsonMonitor(interval=0.1)
+        from hytrack.benchmarking.jetson_monitor import SequenceJetsonMonitor
+        from hytrack.tools.jetson_to_markdown import to_markdown as jetson_to_markdown
+
+        jetson_monitor = SequenceJetsonMonitor(interval=args.jetson_interval)
     _log.info(f'Starting tracking.')
 
     transforms = build_transforms(args.dataset, args.split, args)
-    def run_tracking():
-        n_frames = 0
+    for _, sequence in tqdm(sequences, desc='Evaluation', unit='Sequence'):
+        dataset = RadarDataset(sequence, transforms)
+        loader = DataLoader(dataset,
+                            batch_size=args.batch_size,
+                            shuffle=False,
+                            num_workers=args.workers,
+                            pin_memory=True,
+                            collate_fn=dataset.collate)
 
-        for _, sequence in tqdm(sequences, desc='Evaluation', unit='Sequence'):
-            dataset = RadarDataset(sequence, transforms)
-            loader = DataLoader(dataset,
-                                batch_size=args.batch_size,
-                                shuffle=False,
-                                num_workers=args.workers,
-                                pin_memory=True,
-                                collate_fn=dataset.collate)
+        tracker.reset(seq_id=dataset.id)
+        if latency_meter is not None:
+            latency_meter.set_sequence(dataset.id)
+        if jetson_monitor is not None:
+            jetson_monitor.set_sequence(dataset.id)
+            jetson_monitor.start()
 
-            tracker.reset()
-            if latency_meter is not None:
-                latency_meter.set_sequence(dataset.id)
-            tracker.track(loader, dataset.id, output_dir, latency_meter)
+        tracker.track(loader, dataset.id, output_dir, latency_meter)
 
-            n_frames += len(dataset)
-        return n_frames
-
-    if jetson_monitor is not None:
-        n_frames = jetson_monitor.measure(run_tracking)
-    else:
-        n_frames = run_tracking()
-
+        if jetson_monitor is not None:
+            jetson_monitor.stop()
+            jetson_monitor.record_sequence(len(dataset))
+    
     # Save latency measurements
     if latency_meter is not None:
         latency_meter.save_sequence_summary_csv(
@@ -161,10 +165,10 @@ def eval(args: Namespace, _log: Logger):
             os.path.join(output_dir, 'latency_window_summary.json')
         )
 
-    # Log jetson measurements
     if jetson_monitor is not None:
-        jetson_summary = jetson_monitor.summary(n_frames)
-        _log.info(f'Jetson measurements: {jetson_summary}')
+        jetson_monitor.save_sequence_summary_csv(
+            os.path.join(output_dir, 'jetson_sequence_summary.csv')
+        )
 
     _log.info(f'Starting evaluation.')
     if args.window_size > 1:
@@ -176,6 +180,8 @@ def eval(args: Namespace, _log: Logger):
     to_markdown(output_dir)
     if latency_meter is not None:
         latency_to_markdown(output_dir)
+    if jetson_monitor is not None:
+        jetson_to_markdown(output_dir)
     print()
 
 

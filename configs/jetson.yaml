@@ -1,1 +1,2 @@
 benchmark_jetson: True
+jetson_interval: 0.5
