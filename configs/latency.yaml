@@ -1,2 +1,4 @@
-benchmark_latency: True
-window_size: 20
+benchmark_latency: true
+# Default window_size: 1 evaluates full sequences
+# Set window_size > 1 (e.g., 20) only for windowed TrackEval when windowed seqmaps exist
+window_size: 1
