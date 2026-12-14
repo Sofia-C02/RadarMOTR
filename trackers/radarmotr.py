@@ -12,6 +12,11 @@ from models.structures import Instances
 from datasets.data_prefetcher import data_dict_to_device
 from models import build_model
 from util.tool import load_model
+from models.quantization import (
+    get_model_weight_memory_mb,
+    get_or_create_calibration_scales,
+    quantize_radarmotr,
+)
 
 
 class RadarMOTRTracker(Tracker):
@@ -27,8 +32,10 @@ class RadarMOTRTracker(Tracker):
         self.proposal_iou_threshold = args.proposal_iou_threshold
         self.proposals_normalized = args.proposals_normalized
         self.precision = args.precision.lower()
-        if self.precision not in ('fp32', 'fp16'):
-            raise ValueError(f'Unsupported precision "{self.precision}". Expected "fp32" or "fp16".')
+        if self.precision not in ('fp32', 'fp16', 'int8_ptq', 'mixed'):
+            raise ValueError(
+                f'Unsupported precision "{self.precision}". Expected "fp32", "fp16", "int8_ptq", or "mixed".'
+            )
 
         self.model = self.build_model(self.device, args)
 
@@ -40,6 +47,15 @@ class RadarMOTRTracker(Tracker):
         model.eval()
 
         model.to(device, non_blocking=True)
+
+        if self.precision in ('int8_ptq', 'mixed'):
+            cache_path = args.calibration_cache_path
+            scales = get_or_create_calibration_scales(model, args, device, cache_path)
+            model = quantize_radarmotr(model, self.precision, scales)
+            model.to(device, non_blocking=True)
+
+        mem_mb = get_model_weight_memory_mb(model)
+        print(f'[RadarMOTRTracker] Loaded model ({self.precision}): weight+buffer memory = {mem_mb:.2f} MB')
 
         return model
 
@@ -124,10 +140,11 @@ class RadarMOTRTracker(Tracker):
 
         self._remove_postprocess_fields()
 
-        # Automatic Mixed Precision
+        # Automatic Mixed Precision ('fp16' runs full model in FP16; 
+        # 'mixed' runs unquantized attention/heads in FP16)
         amp_context = (
             torch.amp.autocast('cuda', dtype=torch.float16)
-            if self.precision == 'fp16' and self.device.type == 'cuda'
+            if self.precision in ('fp16', 'mixed') and self.device.type == 'cuda'
             else nullcontext()
         )
         with amp_context:
