@@ -59,14 +59,15 @@ class FrozenBatchNorm2d(torch.nn.Module):
     def forward(self, x):
         # move reshapes to the beginning
         # to make it fuser-friendly
-        w = self.weight.reshape(1, -1, 1, 1)
-        b = self.bias.reshape(1, -1, 1, 1)
-        rv = self.running_var.reshape(1, -1, 1, 1)
-        rm = self.running_mean.reshape(1, -1, 1, 1)
+        orig_dtype = x.dtype
+        w = self.weight.float().reshape(1, -1, 1, 1)
+        b = self.bias.float().reshape(1, -1, 1, 1)
+        rv = self.running_var.float().reshape(1, -1, 1, 1)
+        rm = self.running_mean.float().reshape(1, -1, 1, 1)
         eps = self.eps
         scale = w * (rv + eps).rsqrt()
         bias = b - rm * scale
-        return x * scale + bias
+        return (x.float() * scale + bias).to(orig_dtype)
 
 
 class BackboneBase(nn.Module):

@@ -1,4 +1,5 @@
 from argparse import Namespace
+from contextlib import nullcontext
 from copy import deepcopy
 
 import torch
@@ -25,6 +26,9 @@ class RadarMOTRTracker(Tracker):
         self.proposal_assisted = args.proposal_assisted
         self.proposal_iou_threshold = args.proposal_iou_threshold
         self.proposals_normalized = args.proposals_normalized
+        self.precision = args.precision.lower()
+        if self.precision not in ('fp32', 'fp16'):
+            raise ValueError(f'Unsupported precision "{self.precision}". Expected "fp32" or "fp16".')
 
         self.model = self.build_model(self.device, args)
 
@@ -120,8 +124,18 @@ class RadarMOTRTracker(Tracker):
 
         self._remove_postprocess_fields()
 
-        res = self.model.predict(image, image_size, self.tracks, proposals)
+        # Automatic Mixed Precision
+        amp_context = (
+            torch.amp.autocast('cuda', dtype=torch.float16)
+            if self.precision == 'fp16' and self.device.type == 'cuda'
+            else nullcontext()
+        )
+        with amp_context:
+            res = self.model.predict(image, image_size, self.tracks, proposals)
         self.tracks = res['track_instances']
+        if self.tracks is not None and len(self.tracks) > 0:
+            self.tracks.boxes = self.tracks.boxes.float()
+            self.tracks.scores = self.tracks.scores.float()
 
         dt_instances = deepcopy(self.tracks)
 

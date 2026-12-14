@@ -115,7 +115,15 @@ class MSDeformAttn(nn.Module):
         else:
             raise ValueError(
                 'Last dim of reference_points must be 2 or 4, but get {} instead.'.format(reference_points.shape[-1]))
-        output = MSDeformAttnFunction.apply(
-            value, input_spatial_shapes, input_level_start_index, sampling_locations, attention_weights, self.im2col_step)
-        output = self.output_proj(output)
+        orig_dtype = value.dtype
+        with torch.amp.autocast('cuda', enabled=False):
+            output = MSDeformAttnFunction.apply(
+                value.float(),
+                input_spatial_shapes,
+                input_level_start_index,
+                sampling_locations.float(),
+                attention_weights.float(),
+                self.im2col_step,
+            )
+        output = self.output_proj(output.to(orig_dtype))
         return output

@@ -124,7 +124,7 @@ def eval(args: Namespace, _log: Logger):
     if args.benchmark_latency:
         latency_meter = SequenceLatencyMeter(window_size=args.window_size)
 
-        jetson_monitor = None
+    jetson_monitor = None
     if args.benchmark_jetson:
         from hytrack.benchmarking.jetson_monitor import SequenceJetsonMonitor
         from hytrack.tools.jetson_to_markdown import to_markdown as jetson_to_markdown

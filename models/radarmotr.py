@@ -198,28 +198,30 @@ class RadarMOTR(nn.Module):
         features, pos = self.backbone(samples)
         src, mask = features[-1].decompose()
         assert mask is not None
+        feat_dtype = src.dtype
 
         srcs = []
         masks = []
-        for l, feat in enumerate(features):
-            src, mask = feat.decompose()
-            srcs.append(self.input_proj[l](src))
-            masks.append(mask)
-            assert mask is not None
-
-        if self.num_feature_levels > len(srcs):
-            _len_srcs = len(srcs)
-            for l in range(_len_srcs, self.num_feature_levels):
-                if l == _len_srcs:
-                    src = self.input_proj[l](features[-1].tensors)
-                else:
-                    src = self.input_proj[l](srcs[-1])
-                m = samples.mask
-                mask = F.interpolate(m[None].float(), size=src.shape[-2:]).to(torch.bool)[0]
-                pos_l = self.backbone[1](NestedTensor(src, mask)).to(src.dtype)
-                srcs.append(src)
+        with torch.amp.autocast('cuda', enabled=False):
+            for l, feat in enumerate(features):
+                src, mask = feat.decompose()
+                srcs.append(self.input_proj[l](src.float()).to(feat_dtype))
                 masks.append(mask)
-                pos.append(pos_l)
+                assert mask is not None
+
+            if self.num_feature_levels > len(srcs):
+                _len_srcs = len(srcs)
+                for l in range(_len_srcs, self.num_feature_levels):
+                    if l == _len_srcs:
+                        src = self.input_proj[l](features[-1].tensors.float()).to(feat_dtype)
+                    else:
+                        src = self.input_proj[l](srcs[-1].float()).to(feat_dtype)
+                    m = samples.mask
+                    mask = F.interpolate(m[None].float(), size=src.shape[-2:]).to(torch.bool)[0]
+                    pos_l = self.backbone[1](NestedTensor(src, mask)).to(src.dtype)
+                    srcs.append(src)
+                    masks.append(mask)
+                    pos.append(pos_l)
 
         return srcs, masks, pos
 
@@ -303,6 +305,9 @@ class RadarMOTR(nn.Module):
                     aux_outputs['pred_logits'] = aux_outputs['pred_logits'][:, :n_ins]
                     aux_outputs['pred_boxes'] = aux_outputs['pred_boxes'][:, :n_ins]
 
+        pred['pred_logits'] = pred['pred_logits'].float()
+        pred['pred_boxes'] = pred['pred_boxes'].float()
+        pred['hs'] = pred['hs'].float()
         with torch.no_grad():
             if is_prediction:
                 track_scores = pred['pred_logits'][0, :, 0].sigmoid()

@@ -24,3 +24,6 @@ area_threshold: 0           # Min area in train and val datasets is 8
 proposal_assisted: false
 proposal_iou_threshold: 0.30
 proposals_normalized: true
+
+# Model inference precision (Options: 'fp32', 'fp16')
+precision: 'fp32'
